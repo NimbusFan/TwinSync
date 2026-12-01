@@ -24,6 +24,7 @@ const MODE_LABEL = {
 let appState = null;
 let activeView = normalizeView(location.hash.replace(/^#/, '')) || 'overview';
 let lastSignature = '';
+let manualSyncRunId = null;
 let eventSource = null;
 let refreshPromise = null;
 let refreshQueued = false;
@@ -348,6 +349,11 @@ function applyState(next, { force = false } = {}) {
   if (panelClosed) return;
   const previous = appState;
   appState = next;
+  if (manualSyncRunId && next.sync?.runId === manualSyncRunId && next.sync?.finishedAt) {
+    manualSyncRunId = null;
+    const result = next.sync.lastResult;
+    toast(next.sync.error || next.sync.message || '同步任务已结束', result === 'success' ? 'success' : result === 'failed' || result === 'partial' ? 'error' : 'info');
+  }
   applyTheme();
   updateShell();
   const signature = viewSignature();
@@ -902,7 +908,7 @@ function renderFilesView() {
       </div>
       <div class="intro-actions">
         <button class="btn" type="button" data-action="edit-folder" data-id="${esc(folder.id)}">文件夹设置</button>
-        <button class="btn btn-primary" type="button" data-action="sync-now">同步</button>
+        <button class="btn btn-primary" type="button" data-action="sync-folder" data-id="${esc(folder.id)}">同步</button>
         ${rowMenu('文件夹操作', `<button type="button" data-action="folder-versions" data-id="${esc(folder.id)}">版本历史</button><button type="button" data-action="add-folder">添加文件夹</button><button type="button" data-action="reveal-folder" data-id="${esc(folder.id)}">打开本机目录</button>`)}
       </div>
     </div>

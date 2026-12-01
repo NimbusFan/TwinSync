@@ -122,6 +122,7 @@ namespace TwinSync.Native
         {
             lock (gate)
             {
+                ReceiveVerifiedStatus(peer, folder, succeeded);
                 FlushActivity(true);
                 var data = new JObject();
                 foreach (var key in new[] { "files", "bytes", "deleted", "checked", "durationMs" }) data[key] = Math.Max(0, JsonUtil.GetLong(supplied[key], 0));

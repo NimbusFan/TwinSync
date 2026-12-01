@@ -222,7 +222,7 @@ namespace TwinSync.Native
                         {
                             try { new PeerClient(peer, Config.DeviceId, pair.Check).Ping(); pingResults[peerId] = null; PeerPresence(peer, true); }
                             catch (OperationCanceledException) { throw; }
-                            catch (Exception error) { pingResults[peerId] = error.Message; PeerPresence(peer, false); }
+                            catch (Exception error) { pingResults[peerId] = "设备「" + DisplayName(peer, Config) + "」未上线或无法连接，请确认对方已启动 TwinSync 且网络可达。" + "（" + error.Message + "）"; PeerPresence(peer, false); }
                         }
                         if (pingResults[peerId] != null) throw new Exception(pingResults[peerId]);
                         if (scanned.Add(folderId)) { if (manual) ScanFolder(folder, false); else ScanPending(folder); }
@@ -407,6 +407,7 @@ namespace TwinSync.Native
                     }
                 }
             }
+            FinishReconciliation(peer, folder, index, client, mode, check, result, errors);
             lock (gate) { check(); result.Conflicts = index.ConflictCount; index.Save(); }
             return result;
         }
@@ -749,9 +750,10 @@ namespace TwinSync.Native
                 {
                     var path = EntryUtil.PathOf(incoming);
                     var local = index.Get(path);
-                    if (local == null || EntryUtil.Deleted(local) || EntryUtil.HashOf(local) != EntryUtil.HashOf(incoming)) continue;
+                    if (!EntryUtil.SameContent(local, incoming)) continue;
                     local["baseHash"] = EntryUtil.HashOf(incoming);
                     local["rev"] = Math.Max(EntryUtil.RevOf(local), EntryUtil.RevOf(incoming));
+                    index.ObserveRev(EntryUtil.RevOf(local));
                     index.Upsert(local);
                 }
                 index.Save();
@@ -817,6 +819,10 @@ namespace TwinSync.Native
 
         public void MergeFolders(JArray offers, string peerId)
         {
+            lock (gate) MergeFoldersCore(offers, peerId);
+        }
+        private void MergeFoldersCore(JArray offers, string peerId)
+        {
             if (offers == null) return;
             var peer = Config.GetPeer(peerId);
             if (peer == null) throw new Exception("设备未配对");
@@ -836,7 +842,7 @@ namespace TwinSync.Native
 
         public JArray PendingFolders()
         {
-            return new JArray(Config.Peers.OfType<JObject>().SelectMany(peer => ((peer["offeredFolders"] as JArray) ?? new JArray()).OfType<JObject>()).Where(offer =>
+            lock (gate) return new JArray(Config.Peers.OfType<JObject>().SelectMany(peer => ((peer["offeredFolders"] as JArray) ?? new JArray()).OfType<JObject>()).Where(offer =>
             {
                 var folder = Config.GetFolder(JsonUtil.GetString(offer["id"], ""));
                 return folder == null || !((folder["peerIds"] as JArray) ?? new JArray()).Any(id => id.ToString() == JsonUtil.GetString(offer["peerId"], ""));

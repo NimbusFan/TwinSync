@@ -71,7 +71,7 @@ try {
 
     # Source is an explicit allow-list; local configuration, caches and build outputs cannot enter it.
     $sourceFiles = @{}
-    foreach ($name in @('README.md','README.light.md','LICENSE','.gitignore','.gitattributes','THIRD_PARTY_NOTICES.md','CONTRIBUTING.md','SECURITY.md','docs/security.md','docs/usage.md','native/assets/TwinSync.ico','native/lib/Newtonsoft.Json.dll','native/lib/LICENSE.Newtonsoft.Json.md','native/setup/app.manifest','native/core/app.manifest','native/core/app.config')) { $sourceFiles[$name] = Join-Path $root $name }
+    foreach ($name in @('README.md','README.light.md','LICENSE','.gitignore','.gitattributes','THIRD_PARTY_NOTICES.md','CONTRIBUTING.md','SECURITY.md','docs/security.md','docs/usage.md','test/customer-scenarios.md','native/assets/TwinSync.ico','native/lib/Newtonsoft.Json.dll','native/lib/LICENSE.Newtonsoft.Json.md','native/setup/app.manifest','native/core/app.manifest','native/core/app.config')) { $sourceFiles[$name] = Join-Path $root $name }
     foreach ($directory in @('native/core','native/setup','test')) {
         foreach ($file in Get-ChildItem -LiteralPath (Join-Path $root $directory) -Filter '*.cs' -File) { $sourceFiles[$directory+'/'+$file.Name] = $file.FullName }
     }

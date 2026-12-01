@@ -581,6 +581,7 @@ async function startSync({ peerId = null, folderId = null } = {}) {
   }
   try {
     const result = await api('/api/sync', { method: 'POST', body: { peerId, folderId } });
+    if (result.accepted !== false && result.runId) manualSyncRunId = result.runId;
     toast(result.accepted === false ? result.message || '本次未执行同步' : '已开始同步所选内容', 'info');
     setTimeout(() => refreshState({ quiet: true }), 120);
   } catch (error) {

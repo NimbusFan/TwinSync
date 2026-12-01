@@ -415,6 +415,7 @@ namespace TwinSync.Native
                     if (folder == null) return HttpResponse.Json(JsonUtil.Obj("ok", false, "error", "文件夹不存在"), 404);
                     if (!SharedWith(folder, peer)) return HttpResponse.Json(JsonUtil.Obj("ok", false, "error", "未共享"), 403);
                     Engine.ApplyAcks(folder, body["entries"] as JArray, peer);
+                    Engine.ReceiveVerifiedStatus(peer, folder, true);
                     return HttpResponse.Json(JsonUtil.Obj("ok", true), 200);
                 }
                 if (request.Path == "/peer/delete" && request.Method == "POST")

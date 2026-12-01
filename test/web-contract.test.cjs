@@ -78,6 +78,10 @@ let browser, socket;
   assert(await evaluate(`api('/api/state').then(data=>data.settings.syncPaused===true)`),'Homepage pause did not reach the backend.');
   await evaluate(`document.querySelector('[data-action="resume-sync"]').click()`);
   await until(`appState.settings.syncPaused===false && document.querySelector('[data-action="pause-sync"]')`);
+  await until(`document.querySelector('[data-action="sync-now"]:not([disabled])')`);
+  await evaluate(`document.querySelector('[data-action="sync-now"]').click()`);
+  await until(`document.querySelector('#toast-root')?.innerText.includes('未上线')`);
+  assert(await evaluate(`appState.sync.lastResult==='failed' && appState.sync.error.includes('对方测试设备')`),'Offline peer failure did not reach the manual synchronization UI.');
   assert.equal(errors.length,0,JSON.stringify(errors));
   console.log('Real-backend browser regression passed: persisted history, filters, folder labels, visible invitations, coalesced slow directory requests, stable file DOM and real homepage pause/resume.');
   if(process.env.TWINSYNC_WEB_PREVIEW) { const shot = await send('Page.captureScreenshot',{format:'png'});fs.writeFileSync(process.env.TWINSYNC_WEB_PREVIEW,Buffer.from(shot.data,'base64')); }
