@@ -37,11 +37,14 @@ namespace TwinSync.Native
                 if (++checksInHash == 2) RemoveRaceDirectory(Path.Combine(dir, "during-hash"), root);
             });
             Check(EntryUtil.Deleted(index.Get("during-hash/file.bin")), "A deleted open snapshot reappeared in the scan index.");
-            var queue = new ScanQueue(); queue.Watching((string)folder["id"], true); queue.Scan(folder, index, config, false);
+            var scanTime = DateTime.UtcNow;
+            var queue = new ScanQueue(() => scanTime); queue.Watching((string)folder["id"], true); queue.Scan(folder, index, config, false);
             var busy = Path.Combine(dir, "busy.txt"); File.WriteAllText(busy, "being written");
             queue.Enqueue((string)folder["id"], dir, busy);
             using (var held = new FileStream(busy, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 Check(queue.Scan(folder, index, config, false) && index.Get("busy.txt") == null, "A busy new file caused scan failure or a fabricated entry.");
+            Check(queue.HasUnverified((string)folder["id"]) && !queue.Scan(folder, index, config, false), "A busy file was immediately rescanned.");
+            scanTime = scanTime.AddSeconds(2);
             Check(queue.Scan(folder, index, config, false) && index.Get("busy.txt") != null, "A busy path was not retried after release.");
             Check(!queue.Scan(folder, index, config, false), "A resolved busy file kept triggering scans.");
             var moved = dir + "-unavailable"; var rootMoved = false;

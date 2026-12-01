@@ -253,6 +253,7 @@ function folderStatus(folder) {
   if (folder.conflictCount > 0) return { label: `${folder.conflictCount} 个冲突`, className: 'is-conflict' };
   if (folder.state === 'error' || folder.lastError) return { label: '需要处理', className: 'is-error' };
   if (!folder.peerIds?.length) return { label: '未共享', className: '' };
+  if (folder.awaitingScan) return { label: '等待扫描', className: '' };
   if (folder.pendingCount > 0) return { label: '待同步', className: '' };
   if (folder.state === 'synced') return { label: '已核对', className: 'is-ok' };
   return { label: folder.lastScanAt ? '等待核对' : '待扫描', className: '' };
@@ -352,7 +353,7 @@ function applyState(next, { force = false } = {}) {
   if (manualSyncRunId && next.sync?.runId === manualSyncRunId && next.sync?.finishedAt) {
     manualSyncRunId = null;
     const result = next.sync.lastResult;
-    toast(next.sync.error || next.sync.message || '同步任务已结束', result === 'success' ? 'success' : result === 'failed' || result === 'partial' ? 'error' : 'info');
+    toast(next.sync.error || next.sync.resultMessage || next.sync.message || '同步任务已结束', result === 'success' ? 'success' : result === 'failed' || result === 'partial' ? 'error' : 'info');
   }
   applyTheme();
   updateShell();
@@ -381,7 +382,7 @@ function applyState(next, { force = false } = {}) {
   if (previous && activeView === 'files') {
     const before = previous.folders.find(folder => folder.id === fileState.folderId);
     const after = next.folders.find(folder => folder.id === fileState.folderId);
-    if (before && after && (before.fileCount !== after.fileCount || before.totalBytes !== after.totalBytes || before.lastScanAt !== after.lastScanAt)) refreshFilesSoon();
+    if (before && after && (before.fileCount !== after.fileCount || before.totalBytes !== after.totalBytes || before.lastScanAt !== after.lastScanAt || before.pendingCount !== after.pendingCount || before.lastSyncAt !== after.lastSyncAt)) refreshFilesSoon();
   }
 }
 
@@ -397,12 +398,14 @@ function viewSignature() {
   ]);
   const base = [
     activeView, appState.settings?.syncPaused,
-    appState.folders.map((folder) => `${folder.id}:${folder.name}:${folder.fileCount}:${folder.totalBytes}:${folder.conflictCount}:${folder.state}:${folder.paused}:${folder.path}:${folder.mode}:${folder.peerIds?.join(',')}:${folder.lastSyncAt}:${folder.lastError}`).join('|'),
+    appState.folders.map((folder) => `${folder.id}:${folder.name}:${folder.fileCount}:${folder.totalBytes}:${folder.conflictCount}:${folder.pendingCount}:${folder.awaitingScan}:${folder.state}:${folder.paused}:${folder.path}:${folder.mode}:${folder.peerIds?.join(',')}:${folder.lastSyncAt}:${folder.lastError}`).join('|'),
     appState.peers.map((peer) => `${peer.id}:${peer.online}:${peer.paused}:${peer.name}:${peer.host}`).join('|'),
     appState.stats?.totalFiles,
     appState.stats?.totalBytes,
     appState.stats?.conflicts,
     appState.sync?.state,
+    appState.sync?.incoming,
+    appState.sync?.currentFolder,
     appState.sync?.finishedAt,
     appState.sync?.lastResult,
     appState.sync?.message,
@@ -702,6 +705,7 @@ function renderOverview() {
   const busy = sync.state === 'syncing' || sync.state === 'scanning';
   const paused = Boolean(appState.settings?.syncPaused);
   const lastSync = lastSyncTime();
+  const shared = folders.filter(folder => folder.enabled && !folder.paused && folder.peerIds?.length);
   let title = '等待同步核对';
   let description = lastSync ? `上次同步 ${fmtRelative(lastSync)}` : '设备已连接，随时可以同步。';
   if (!peers.length) {
@@ -711,7 +715,7 @@ function renderOverview() {
     title = '同步已暂停';
     description = '恢复后继续同步文件变化。';
   } else if (busy) {
-    title = sync.state === 'scanning' ? '正在检查文件' : '正在同步文件';
+    title = sync.incoming ? '对方正在同步' : sync.state === 'scanning' ? '正在检查文件' : '正在同步文件';
     description = sync.message || '正在比对两台电脑的文件。';
   } else if (sync.state === 'error') {
     title = '同步遇到问题';
@@ -731,11 +735,17 @@ function renderOverview() {
   } else if (!folders.length) {
     title = '选择要同步的文件夹';
     description = '添加本机目录，与另一台电脑保持一致。';
+  } else if (shared.some(folder => folder.awaitingScan)) {
+    title = '等待文件扫描';
+    description = '有文件暂时无法核对，稍后会重试。';
+  } else if (shared.some(folder => folder.pendingCount > 0)) {
+    title = '有文件等待同步';
+  } else if (sync.state === 'waiting' && sync.lastResult === 'pending') {
+    title = '同步尚未完成';
+    description = sync.message || description;
   } else if (!lastSync) {
     title = '准备好同步了';
-  } else if (folders.some(folder => !folder.paused && folder.pendingCount > 0)) {
-    title = '有文件等待同步';
-  } else if (sync.lastResult === 'success') {
+  } else if (sync.lastResult === 'success' && shared.length && shared.every(folder => folder.state === 'synced')) {
     title = sync.scope?.folderId || sync.scope?.peerId ? '所选内容同步完成' : '本次同步完成';
   }
   const action = !peers.length

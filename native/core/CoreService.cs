@@ -116,7 +116,12 @@ namespace TwinSync.Native
                 watcher.IncludeSubdirectories = true;
                 watcher.NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size;
                 FileSystemEventHandler changed = delegate(object sender, FileSystemEventArgs args) { Engine.Scans.Enqueue(id, path, args.FullPath); };
-                watcher.Changed += changed;
+                // Child writes can also update the directory timestamp. Only actual
+                // directory creation, removal and renames require scanning the subtree.
+                watcher.Changed += delegate(object sender, FileSystemEventArgs args)
+                {
+                    if (!Directory.Exists(args.FullPath)) changed(sender, args);
+                };
                 watcher.Created += changed;
                 watcher.Deleted += changed;
                 watcher.Renamed += delegate(object sender, RenamedEventArgs args) { Engine.Scans.Enqueue(id, path, args.OldFullPath); Engine.Scans.Enqueue(id, path, args.FullPath); };
@@ -173,7 +178,7 @@ namespace TwinSync.Native
             var changed = new List<string>();
             foreach (var folder in snapshot)
             {
-                try { if (Engine.ScanPending(folder)) changed.Add((string)folder["id"]); }
+                try { if (Engine.ScanPending(folder, changesOnly: true)) changed.Add((string)folder["id"]); }
                 catch (OperationCanceledException) { break; }
                 catch (Exception error) { Engine.AddActivity("error", "文件核对未完成", error.Message, "warn"); }
             }
@@ -387,7 +392,7 @@ namespace TwinSync.Native
                 if (request.Path == "/peer/ping")
                 {
                     var folders = new JArray(Config.Folders.OfType<JObject>().Where(folder => SharedWith(folder, peer)).Select(folder => JsonUtil.Obj("id", folder["id"], "name", folder["name"], "mode", folder["mode"], "shared", true)));
-                    return HttpResponse.Json(JsonUtil.Obj("ok", true, "features", new JArray("resume-v1"), "device", JsonUtil.Obj("id", Config.DeviceId, "name", Config.DeviceName), "folders", folders), 200);
+                    return HttpResponse.Json(JsonUtil.Obj("ok", true, "features", new JArray("resume-v1", "confirm-v1", "activity-live-v1"), "device", JsonUtil.Obj("id", Config.DeviceId, "name", Config.DeviceName), "folders", folders), 200);
                 }
                 if (request.Path == "/peer/manifest" && request.Method == "GET")
                 {
@@ -396,13 +401,31 @@ namespace TwinSync.Native
                     if (!SharedWith(folder, peer)) return HttpResponse.Json(JsonUtil.Obj("ok", false, "error", "未共享"), 403);
                     return HttpResponse.Json(JsonUtil.Obj("ok", true, "folder", JsonUtil.Obj("id", folder["id"], "name", folder["name"]), "entries", Engine.Manifest(folder, peer)), 200);
                 }
+                if (request.Path == "/peer/confirm" && request.Method == "POST")
+                {
+                    var body = JObject.Parse(request.ReadBodyString(4096));
+                    var folder = Config.GetFolder((string)body["folder"]);
+                    if (!SharedWith(folder, peer)) return HttpResponse.Json(JsonUtil.Obj("error", "未共享"), 403);
+                    var digest = JsonUtil.GetString(body["digest"], "");
+                    if (!Regex.IsMatch(digest, "^[a-f0-9]{64}$")) return HttpResponse.Json(JsonUtil.Obj("error", "无效的核对摘要"), 400);
+                    return HttpResponse.Json(Engine.ConfirmFolder(peer, folder, digest, JsonUtil.GetString(body["activityId"], null)), 200);
+                }
+                if (request.Path == "/peer/activity-live" && request.Method == "POST")
+                {
+                    var body = JObject.Parse(request.ReadBodyString(32768));
+                    var folder = Config.GetFolder((string)body["folder"]);
+                    if (!SharedWith(folder, peer)) return HttpResponse.Json(JsonUtil.Obj("error", "未共享"), 403);
+                    Guid id;
+                    if (!Guid.TryParseExact((string)body["id"], "D", out id)) return HttpResponse.Json(JsonUtil.Obj("error", "无效的同步会话"), 400);
+                    return HttpResponse.Json(JsonUtil.Obj("ok", Engine.UpdateIncomingSync(peer, folder, id.ToString(), JsonUtil.GetBool(body["start"], false), body)), 200);
+                }
                 if (request.Path == "/peer/activity-finish" && request.Method == "POST")
                 {
                     var body = JObject.Parse(request.ReadBodyString(8192)); var folder = Config.GetFolder((string)body["folder"]);
                     if (!SharedWith(folder, peer)) return HttpResponse.Json(JsonUtil.Obj("error", "未共享"), 403);
                     var metrics = body["metrics"] as JObject; if (metrics == null) return HttpResponse.Json(JsonUtil.Obj("error", "缺少同步统计"), 400);
                     Engine.TransferGuard(peer, folder)();
-                    Engine.ReceiveSyncActivity(peer, folder, metrics, JsonUtil.GetBool(body["succeeded"], false));
+                    Engine.ReceiveSyncActivity(peer, folder, metrics, JsonUtil.GetBool(body["succeeded"], false), JsonUtil.GetBool(body["confirmedSeparately"], false), (string)body["id"], JsonUtil.GetBool(body["cancelled"], false));
                     return HttpResponse.Json(JsonUtil.Obj("ok", true), 200);
                 }
                 if (request.Path == "/peer/file" && request.Method == "GET") return PeerDownload(peer, request);
@@ -414,8 +437,9 @@ namespace TwinSync.Native
                     var folder = Config.GetFolder(JsonUtil.GetString(body["folder"], ""));
                     if (folder == null) return HttpResponse.Json(JsonUtil.Obj("ok", false, "error", "文件夹不存在"), 404);
                     if (!SharedWith(folder, peer)) return HttpResponse.Json(JsonUtil.Obj("ok", false, "error", "未共享"), 403);
-                    Engine.ApplyAcks(folder, body["entries"] as JArray, peer);
-                    Engine.ReceiveVerifiedStatus(peer, folder, true);
+                    var entries = body["entries"] as JArray;
+                    if (entries == null) return HttpResponse.Json(JsonUtil.Obj("error", "缺少确认项目"), 400);
+                    Engine.ApplyAcks(folder, entries, peer);
                     return HttpResponse.Json(JsonUtil.Obj("ok", true), 200);
                 }
                 if (request.Path == "/peer/delete" && request.Method == "POST")
@@ -1161,7 +1185,12 @@ namespace TwinSync.Native
                 clone["lastSyncAt"] = index.LastSyncAt;
                 clone["watcherActive"] = JsonUtil.GetBool(folder["enabled"], true) && !JsonUtil.GetBool(folder["paused"], false) && Directory.Exists(JsonUtil.GetString(folder["path"], ""));
                 clone["lastError"] = index.Root["lastError"];
-                clone["pendingCount"] = index.Entries.Values.Count(entry => !string.Equals(EntryUtil.HashOf(entry), EntryUtil.BaseHashOf(entry), StringComparison.Ordinal));
+                var pendingCount = index.Entries.Values.Count(entry => !TransferCache.Reserved(EntryUtil.PathOf(entry))
+                    && !string.Equals(EntryUtil.HashOf(entry), EntryUtil.BaseHashOf(entry), StringComparison.Ordinal));
+                clone["pendingCount"] = pendingCount;
+                clone["awaitingScan"] = Engine.Scans.HasUnverified((string)folder["id"])
+                    || (JsonUtil.GetBool(folder["enabled"], true) && !JsonUtil.GetBool(folder["paused"], false) && !(bool)clone["watcherActive"]);
+                if ((string)clone["state"] == "synced" && (pendingCount > 0 || (bool)clone["awaitingScan"])) clone["state"] = "waiting";
                 totalFiles += index.FileCount;
                 totalBytes += index.TotalBytes;
                 totalConflicts += index.ConflictCount;
@@ -1176,7 +1205,12 @@ namespace TwinSync.Native
             }
             var device = DeviceSecurity.PublicDevice(Config.Device);
             device["addresses"] = JArray.FromObject(Config.Addresses());
-            var sync = (JObject)Engine.Status.DeepClone();
+            var sync = Engine.SyncSnapshot();
+            if (JsonUtil.GetBool(sync["incoming"], false))
+            {
+                var active = folders.OfType<JObject>().FirstOrDefault(folder => (string)folder["id"] == (string)sync["currentFolder"]);
+                if (active != null) active["state"] = "syncing";
+            }
             return JsonUtil.Obj(
                 "now", JsonUtil.NowIso(),
                 "device", device,

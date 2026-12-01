@@ -71,9 +71,9 @@ namespace TwinSync.Native
             }
             // Inject a real change just before final verification, not a mocked status response.
             var method = typeof(CoreService).GetMethod("Route", BindingFlags.NonPublic | BindingFlags.Instance);
-            var manifests = 0; var oldPort = (int)a.Config.GetPeer(b.Config.DeviceId)["port"]; var port = Port();
+            var oldPort = (int)a.Config.GetPeer(b.Config.DeviceId)["port"]; var port = Port();
             var proxy = new HttpServer(b.PublicDir, request => {
-                if (request.Path == "/peer/manifest" && Interlocked.Increment(ref manifests) == 2)
+                if (request.Path == "/peer/confirm" && !File.Exists(FilePath(b, id, "late.txt")))
                 { Put(b, id, "late.txt", "changed during verification"); b.Engine.ScanFolder(b.Config.GetFolder(id), true); }
                 return (HttpResponse)method.Invoke(b, new object[] { request });
             }, b.Security.Certificate);
@@ -84,7 +84,7 @@ namespace TwinSync.Native
             // Lose the final acknowledgement after content has arrived: report failure, then recover without retransmitting.
             var lostAck = 0; port = Port();
             proxy = new HttpServer(b.PublicDir, request => {
-                if (request.Path == "/peer/ack" && Interlocked.Increment(ref lostAck) == 1)
+                if (request.Path == "/peer/confirm" && Interlocked.Increment(ref lostAck) == 1)
                     return HttpResponse.Json(JsonUtil.Obj("error", "确认响应中断"), 503);
                 return (HttpResponse)method.Invoke(b, new object[] { request });
             }, b.Security.Certificate);

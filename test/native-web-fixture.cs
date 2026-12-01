@@ -25,11 +25,51 @@ namespace TwinSync.Native
                 core.Engine.ScanFolder(folder, true); core.Config.Save();
                 core.Engine.AddActivity("sync", "可见的同步记录", "资料 ↔ 对方测试设备", "success", JsonUtil.Obj("files", 3, "bytes", 8192, "durationMs", 2450, "uploaded", 2, "downloaded", 1, "checked", 5, "deleted", 1)); core.Engine.AddActivity("file", "可见的文件记录", "API 契约回归", "info");
                 core.Start(); JsonUtil.SaveAtomic(Path.Combine(stage, "ready.json"), JsonUtil.Obj("port", port));
+                var clientPeer = (JObject)peer.DeepClone();
+                clientPeer["port"] = port;
+                clientPeer["fingerprint"] = core.Security.Fingerprint;
+                var statusClient = new PeerClient(clientPeer, (string)peer["id"]);
+                string liveId = null;
                 var churn = 0;
                 while (!File.Exists(Path.Combine(stage, "stop")))
                 {
                     var signal = Path.Combine(stage, "add-offer");
                     if (File.Exists(signal)) { File.Delete(signal); lock (core.Engine.ConfigurationGate) core.Engine.MergeFolders(new JArray(JsonUtil.Obj("id", JsonUtil.RandomId(), "name", "新收到的邀请")), (string)peer["id"]); }
+                    var settle = Path.Combine(stage, "settle-overview");
+                    if (File.Exists(settle))
+                    {
+                        File.Delete(settle);
+                        lock (core.Engine.ConfigurationGate)
+                        {
+                            core.Engine.ScanFolder(folder, true);
+                            var index = core.Engine.IndexFor(folder);
+                            core.Engine.ConfirmFolder(peer, folder, SyncEngine.ContentDigest(index, () => { }));
+                            // Simulate the last known online state without requiring a real peer.
+                            var online = (System.Collections.Generic.Dictionary<string, bool>)typeof(SyncEngine).GetField("online", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(core.Engine);
+                            online[(string)peer["id"]] = true;
+                        }
+                    }
+                    var begin = Path.Combine(stage, "start-peer-live");
+                    if (File.Exists(begin))
+                    {
+                        File.Delete(begin);
+                        liveId = Guid.NewGuid().ToString("D");
+                        var live = JsonUtil.Obj("folder", folder["id"], "id", liveId, "start", true);
+                        statusClient.RequestJson("/peer/activity-live", System.Net.Http.HttpMethod.Post, live, 3000);
+                        live["start"] = false;
+                        live["file"] = "example.txt";
+                        live["direction"] = "upload";
+                        live["done"] = 512;
+                        live["total"] = 1024;
+                        statusClient.RequestJson("/peer/activity-live", System.Net.Http.HttpMethod.Post, live, 3000);
+                    }
+                    var finish = Path.Combine(stage, "stop-peer-live");
+                    if (File.Exists(finish))
+                    {
+                        File.Delete(finish);
+                        statusClient.RequestJson("/peer/activity-finish", System.Net.Http.HttpMethod.Post,
+                            JsonUtil.Obj("folder", folder["id"], "id", liveId, "metrics", new JObject(), "succeeded", true, "confirmedSeparately", true), 3000);
+                    }
                     if (File.Exists(Path.Combine(stage, "churn")) && ++churn % 4 == 0)
                     {
                         var added = Path.Combine((string)folder["path"], "new-directory");

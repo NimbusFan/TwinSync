@@ -109,20 +109,28 @@ namespace TwinSync.Native
             var key = action == "pull" ? "downloaded" : "uploaded";
             runMetrics[key] = JsonUtil.GetInt(runMetrics[key], 0) + 1;
         }
-        private void ReportPeerActivity(JObject peer, JObject folder, JObject before, long duration, bool succeeded)
+        private void ReportPeerActivity(JObject peer, JObject folder, JObject before, long duration, bool succeeded, bool confirmedSeparately, bool manual, string activityId, bool cancelled)
         {
-            if (requestedPause || !IsOnline((string)peer["id"]) || runMetrics == null) return;
+            if (requestedPause && activityId == null || !IsOnline((string)peer["id"]) || runMetrics == null) return;
             var metrics = new JObject();
             foreach (var key in new[] { "files", "bytes", "deleted", "checked", "uploaded", "downloaded" }) metrics[key] = Math.Max(0, JsonUtil.GetLong(runMetrics[key], 0) - JsonUtil.GetLong(before[key], 0));
+            if (!manual && succeeded && JsonUtil.GetInt(metrics["files"], 0) == 0 && JsonUtil.GetInt(metrics["deleted"], 0) == 0 && confirmedSeparately) return;
             metrics["durationMs"] = duration;
-            try { new PeerClient(peer, Config.DeviceId, TransferGuard(peer, folder)).RequestJson("/peer/activity-finish", System.Net.Http.HttpMethod.Post, JsonUtil.Obj("folder", folder["id"], "metrics", metrics, "succeeded", succeeded), 3000); }
+            try
+            {
+                // Pausing cancels file I/O but still permits a terminal display notification.
+                var guard = activityId != null && cancelled ? null : TransferGuard(peer, folder);
+                new PeerClient(peer, Config.DeviceId, guard).RequestJson("/peer/activity-finish", System.Net.Http.HttpMethod.Post,
+                    JsonUtil.Obj("folder", folder["id"], "metrics", metrics, "succeeded", succeeded, "confirmedSeparately", confirmedSeparately, "id", activityId, "cancelled", cancelled), 3000);
+            }
             catch { /* Optional reporting must not change synchronization results on older peers. */ }
         }
-        internal void ReceiveSyncActivity(JObject peer, JObject folder, JObject supplied, bool succeeded)
+        internal void ReceiveSyncActivity(JObject peer, JObject folder, JObject supplied, bool succeeded, bool confirmedSeparately = false, string activityId = null, bool cancelled = false)
         {
             lock (gate)
             {
-                ReceiveVerifiedStatus(peer, folder, succeeded);
+                EndIncomingSync(peer, folder, activityId, succeeded, cancelled);
+                if (!confirmedSeparately) ReceiveVerifiedStatus(peer, folder, succeeded);
                 FlushActivity(true);
                 var data = new JObject();
                 foreach (var key in new[] { "files", "bytes", "deleted", "checked", "durationMs" }) data[key] = Math.Max(0, JsonUtil.GetLong(supplied[key], 0));
@@ -130,7 +138,7 @@ namespace TwinSync.Native
                 data["downloaded"] = Math.Max(0, JsonUtil.GetLong(supplied["uploaded"], 0));
                 data["scope"] = folder["name"] + " ↔ " + DisplayName(peer, Config);
                 data["direction"] = "incoming";
-                AddActivity("sync", succeeded ? "与 " + DisplayName(peer, Config) + " 同步完成" : "与 " + DisplayName(peer, Config) + " 同步结束，存在未完成项目", (string)data["scope"], succeeded ? "success" : "warn", data);
+                AddActivity("sync", succeeded ? "与 " + DisplayName(peer, Config) + " 同步完成" : cancelled ? DisplayName(peer, Config) + " 已停止本次同步" : "与 " + DisplayName(peer, Config) + " 同步结束，存在未完成项目", (string)data["scope"], succeeded ? "success" : "warn", data);
             }
         }
         private void PeerPresence(JObject peer, bool connected)

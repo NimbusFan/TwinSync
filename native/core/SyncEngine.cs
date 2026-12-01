@@ -148,12 +148,12 @@ namespace TwinSync.Native
             }
         }
 
-        internal bool ScanPending(JObject folder)
+        internal bool ScanPending(JObject folder, bool changesOnly = false)
         {
             lock (gate)
             {
                 if (!JsonUtil.GetBool(folder["enabled"], true) || JsonUtil.GetBool(folder["paused"], false)) return false;
-                return Scans.Scan(folder, IndexFor(folder), Config, false, false, CheckScan);
+                return Scans.Scan(folder, IndexFor(folder), Config, false, false, CheckScan, changesOnly);
             }
         }
 
@@ -206,6 +206,8 @@ namespace TwinSync.Native
             var errors = new JArray(); var successes = 0; var failed = 0; var conflicts = 0; var skipped = 0; var completedFiles = 0;
             var folderFailures = new HashSet<string>();
             var pingResults = new Dictionary<string, string>();
+            var confirmationPeers = new HashSet<string>();
+            var progressPeers = new HashSet<string>();
             var scanned = new HashSet<string>();
             try
             {
@@ -214,31 +216,60 @@ namespace TwinSync.Native
                     var peer = pair.Peer; var folder = pair.Folder;
                     var folderId = folder["id"].ToString(); var peerId = peer["id"].ToString();
                     var pairBefore = (JObject)runMetrics.DeepClone(); var pairTime = System.Diagnostics.Stopwatch.StartNew(); var pairSucceeded = false;
+                    Timer progress = null;
+                    string activityId = null;
+                    var cancelled = false;
                     try
                     {
                         pair.Check();
-                        lock (gate) { Status["currentFolder"] = folderId; Status["currentPeer"] = peerId; IndexFor(folder).Root["syncState"] = "syncing"; }
+                        lock (gate)
+                        {
+                            Status["currentFolder"] = folderId;
+                            Status["currentPeer"] = peerId;
+                            Status["currentFile"] = null;
+                            Status["transferActive"] = false;
+                            Status["speed"] = 0;
+                            IndexFor(folder).Root["syncState"] = "syncing";
+                        }
                         if (!pingResults.ContainsKey(peerId))
                         {
-                            try { new PeerClient(peer, Config.DeviceId, pair.Check).Ping(); pingResults[peerId] = null; PeerPresence(peer, true); }
+                            try
+                            {
+                                var ping = new PeerClient(peer, Config.DeviceId, pair.Check).Ping();
+                                var features = ping["features"] as JArray;
+                                if (features != null && features.Values<string>().Contains("confirm-v1")) confirmationPeers.Add(peerId);
+                                if (features != null && features.Values<string>().Contains("activity-live-v1")) progressPeers.Add(peerId);
+                                pingResults[peerId] = null;
+                                PeerPresence(peer, true);
+                            }
                             catch (OperationCanceledException) { throw; }
                             catch (Exception error) { pingResults[peerId] = "设备「" + DisplayName(peer, Config) + "」未上线或无法连接，请确认对方已启动 TwinSync 且网络可达。" + "（" + error.Message + "）"; PeerPresence(peer, false); }
                         }
                         if (pingResults[peerId] != null) throw new Exception(pingResults[peerId]);
+                        if (manual && progressPeers.Contains(peerId))
+                        {
+                            activityId = Guid.NewGuid().ToString("D");
+                            progress = StartPeerProgress(pair, activityId);
+                        }
                         if (scanned.Add(folderId)) { if (manual) ScanFolder(folder, false); else ScanPending(folder); }
-                        var result = Reconcile(peer, folder, errors, pair.Check);
+                        var result = Reconcile(peer, folder, errors, pair.Check, confirmationPeers.Contains(peerId), activityId);
                         pair.Check();
                         completedFiles += result.Completed;
                         if (result.Failures > 0 || result.Conflicts > 0) { folderFailures.Add(folderId); failed += result.Failures > 0 ? 1 : 0; conflicts += result.Conflicts; }
                         else { successes++; pairSucceeded = true; }
                     }
-                    catch (OperationCanceledException) { skipped++; folderFailures.Add(folderId); }
+                    catch (OperationCanceledException) { cancelled = true; skipped++; folderFailures.Add(folderId); }
                     catch (Exception error)
                     {
                         failed++; folderFailures.Add(folderId);
                         RecordSyncError(errors, folder, peer, null, error.Message);
                     }
-                    finally { ReportPeerActivity(peer, folder, pairBefore, pairTime.ElapsedMilliseconds, pairSucceeded); lock (gate) Status["done"] = JsonUtil.GetInt(Status["done"], 0) + 1; }
+                    finally
+                    {
+                        if (progress != null) progress.Dispose();
+                        ReportPeerActivity(peer, folder, pairBefore, pairTime.ElapsedMilliseconds, pairSucceeded, confirmationPeers.Contains(peerId), manual, activityId, cancelled);
+                        lock (gate) Status["done"] = JsonUtil.GetInt(Status["done"], 0) + 1;
+                    }
                 }
                 var outcome = requestedPause ? "paused" : failed > 0 ? (successes > 0 || completedFiles > 0 ? "partial" : "failed") : conflicts > 0 ? "conflict" : skipped > 0 ? "skipped" : "success";
                 var message = outcome == "paused" ? "同步已暂停" : outcome == "success" ? "所选内容同步完成" : outcome == "partial" ? "部分同步失败，请查看失败项目" : outcome == "failed" ? "同步失败，请检查设备连接和文件权限" : outcome == "conflict" ? "存在文件冲突，需要确认" : "同步未全部执行，请检查暂停状态";
@@ -268,7 +299,7 @@ namespace TwinSync.Native
                     runMetrics["scope"] = string.Join("；", pairs.Select(pair => (string)pair.Folder["name"] + " ↔ " + DisplayName(pair.Peer, Config)).Distinct().Take(20));
                     Status["metrics"] = runMetrics.DeepClone();
                     var activityTitle = outcome != "success" ? message : JsonUtil.GetInt(runMetrics["files"], 0) == 0 && JsonUtil.GetInt(runMetrics["deleted"], 0) == 0 ? "核对完成，没有需要同步的变更" : pairs.Count == 1 ? "已同步「" + pairs[0].Folder["name"] + "」与 " + DisplayName(pairs[0].Peer, Config) : "已完成 " + pairs.Select(pair => (string)pair.Folder["id"]).Distinct().Count() + " 个文件夹的同步";
-                    AddActivity("sync", activityTitle, (string)runMetrics["scope"] + (errors.Count > 0 ? " · " + (string)errors[0]["message"] : ""), outcome == "success" ? "success" : "warn", runMetrics);
+                    if (manual || outcome != "success" || JsonUtil.GetInt(runMetrics["files"], 0) > 0 || JsonUtil.GetInt(runMetrics["deleted"], 0) > 0) AddActivity("sync", activityTitle, (string)runMetrics["scope"] + (errors.Count > 0 ? " · " + (string)errors[0]["message"] : ""), outcome == "success" ? "success" : "warn", runMetrics);
                     runMetrics = null;
                 }
             }
@@ -331,7 +362,7 @@ namespace TwinSync.Native
             return entries;
         }
 
-        private PairResult Reconcile(JObject peer, JObject folder, JArray errors, Action check)
+        private PairResult Reconcile(JObject peer, JObject folder, JArray errors, Action check, bool supportsConfirmation, string activityId)
         {
             var result = new PairResult();
             var index = IndexFor(folder);
@@ -355,14 +386,17 @@ namespace TwinSync.Native
                     {
                         lock (gate)
                         {
-                            Status["currentFile"] = path; Status["transferActive"] = false; Status["speed"] = 0;
                             local = index.Get(path);
                             if (local != null && !EntryUtil.Deleted(local)) RefreshMissing(folder, path);
                             local = index.Get(path);
                             if (local != null) local = (JObject)local.DeepClone();
                         }
                         var remoteEntry = remote.ContainsKey(path) ? remote[path] : null;
-                        var action = EntryUtil.Decide(local, remoteEntry, mode, JsonUtil.GetString(Config.Settings["conflictPolicy"], "copy"));
+                        // A deletion record on only one side does not require a file operation.
+                        var bothAbsent = local == null && EntryUtil.Deleted(remoteEntry) || remoteEntry == null && EntryUtil.Deleted(local);
+                        var action = bothAbsent ? "same" : EntryUtil.Decide(local, remoteEntry, mode, JsonUtil.GetString(Config.Settings["conflictPolicy"], "copy"));
+                        if (action == "pull" || action == "push")
+                            lock (gate) { Status["currentFile"] = path; Status["transferActive"] = false; Status["speed"] = 0; }
                         if (action == "pull") Pull(peer, folder, index, remoteEntry, local, check);
                         else if (action == "push") Push(peer, folder, index, local, remoteEntry, check);
                         else if (action == "same" && local != null && remoteEntry != null)
@@ -407,7 +441,8 @@ namespace TwinSync.Native
                     }
                 }
             }
-            FinishReconciliation(peer, folder, index, client, mode, check, result, errors);
+            lock (gate) { Status["currentFile"] = null; Status["transferActive"] = false; Status["speed"] = 0; }
+            FinishReconciliation(peer, folder, index, client, mode, check, result, errors, supportsConfirmation, activityId);
             lock (gate) { check(); result.Conflicts = index.ConflictCount; index.Save(); }
             return result;
         }

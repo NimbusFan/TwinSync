@@ -14,17 +14,17 @@ namespace TwinSync.Native
             "desktop.ini", "thumbs.db", ".ds_store", "~$*", "*.tmp", "*.twinsync-part-*"
         };
 
-        public static int Scan(JObject folder, IndexStore index, ConfigStore config, bool force, Action check = null, Action<string> retry = null, Action<JArray> changed = null)
-        { return ScanCore(folder, index, config, force, null, check, retry, changed); }
+        public static int Scan(JObject folder, IndexStore index, ConfigStore config, bool force, Action check = null, Action<string> retry = null, Action<JArray> changed = null, Func<string, bool> rehash = null)
+        { return ScanCore(folder, index, config, force, null, check, retry, changed, rehash); }
 
         public static int ScanPaths(JObject folder, IndexStore index, ConfigStore config, IEnumerable<string> paths, Action check = null, Action<string> retry = null, Action<JArray> changed = null)
         {
             var scopes = paths.Select(p => p.Replace('\\', '/').TrimEnd('/')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             scopes = scopes.Where(p => !scopes.Any(parent => parent != p && p.StartsWith(parent + "/", StringComparison.OrdinalIgnoreCase))).ToArray();
-            return ScanCore(folder, index, config, true, scopes, check, retry, changed);
+            return ScanCore(folder, index, config, true, scopes, check, retry, changed, null);
         }
 
-        private static int ScanCore(JObject folder, IndexStore index, ConfigStore config, bool force, string[] scopes, Action check, Action<string> retry, Action<JArray> changed)
+        private static int ScanCore(JObject folder, IndexStore index, ConfigStore config, bool force, string[] scopes, Action check, Action<string> retry, Action<JArray> changed, Func<string, bool> rehash)
         {
             var root = JsonUtil.GetString(folder["path"], "");
             if (!Directory.Exists(root)) throw new Exception("同步目录不存在");
@@ -57,7 +57,7 @@ namespace TwinSync.Native
                     stat = new FileInfo(file); if (!stat.Exists) continue;
                     local = index.Get(relative);
                     mtime = new DateTimeOffset(stat.LastWriteTimeUtc).ToUnixTimeMilliseconds();
-                    hash = local == null || force || EntryUtil.SizeOf(local) != stat.Length || Math.Abs(EntryUtil.MtimeOf(local) - mtime) > 1
+                    hash = local == null || EntryUtil.Deleted(local) || force || (rehash != null && rehash(relative)) || EntryUtil.SizeOf(local) != stat.Length || Math.Abs(EntryUtil.MtimeOf(local) - mtime) > 1
                         ? Hash(file, check) : EntryUtil.HashOf(local);
                     if (SyncEngine.Missing(file)) continue;
                     var after = new FileInfo(file);

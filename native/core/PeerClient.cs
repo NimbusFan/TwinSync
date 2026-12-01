@@ -140,6 +140,7 @@ namespace TwinSync.Native
         public JObject Ping() { return RequestJson("/peer/ping", HttpMethod.Get, null, 6000); }
         public JObject Manifest(string folderId) { return RequestJson("/peer/manifest?folder=" + Uri.EscapeDataString(folderId), HttpMethod.Get, null, 45000); }
         public JObject Wake() { return RequestJson("/peer/wake", HttpMethod.Post, new JObject(), 5000); }
+        public JObject Confirm(string folderId, string digest, string activityId) { return RequestJson("/peer/confirm", HttpMethod.Post, JsonUtil.Obj("folder", folderId, "digest", digest, "activityId", activityId), 45000); }
         public JObject Ack(string folderId, JArray entries) { return RequestJson("/peer/ack", HttpMethod.Post, JsonUtil.Obj("folder", folderId, "entries", entries), 15000); }
         public JObject Delete(string folderId, string relPath, JObject entry)
         {
