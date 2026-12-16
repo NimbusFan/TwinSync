@@ -72,6 +72,7 @@ namespace TwinSync.Native
         public static string GetString(JToken token, string fallback)
         {
             if (token == null || token.Type == JTokenType.Null) return fallback;
+            if (token.Type == JTokenType.Date) return token.Value<DateTime>().ToString("o", System.Globalization.CultureInfo.InvariantCulture);
             var value = token.ToString();
             return string.IsNullOrEmpty(value) ? fallback : value;
         }

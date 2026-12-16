@@ -63,6 +63,14 @@ namespace TwinSync.Native
                         live["total"] = 1024;
                         statusClient.RequestJson("/peer/activity-live", System.Net.Http.HttpMethod.Post, live, 3000);
                     }
+                    var reverse = Path.Combine(stage, "reverse-peer-live");
+                    if (File.Exists(reverse))
+                    {
+                        File.Delete(reverse);
+                        var live = JsonUtil.Obj("folder", folder["id"], "id", liveId, "start", false, "file", "example.txt",
+                            "direction", "download", "done", 512, "total", 1024);
+                        statusClient.RequestJson("/peer/activity-live", System.Net.Http.HttpMethod.Post, live, 3000);
+                    }
                     var finish = Path.Combine(stage, "stop-peer-live");
                     if (File.Exists(finish))
                     {

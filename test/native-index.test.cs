@@ -41,6 +41,7 @@ namespace TwinSync.Native {
             restored.Get("new.txt")["size"]=9; restored.Save();
             Check(new IndexStore(directory,"roundtrip").TotalBytes==120,"In-place updates did not persist");
 #if STREAMING
+            Check(restored.LastSyncAt.EndsWith("Z") && restored.LastScanAt.EndsWith("Z"),"Reloaded timestamps lost their UTC zone");
             Check(restored.Root["entries"]==null,"A duplicate in-memory entry snapshot remains");
             Check(restored.Entries.Values.All(entry=>entry.Parent==null),"Entries retain a parsed snapshot parent");
             string file=Path.Combine(directory,"failure.json");

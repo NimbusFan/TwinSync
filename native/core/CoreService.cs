@@ -1178,21 +1178,27 @@ namespace TwinSync.Native
                 var clone = (JObject)folder.DeepClone();
                 var index = Engine.IndexFor(folder);
                 clone["state"] = JsonUtil.GetString(index.Root["syncState"], "idle");
-                clone["fileCount"] = index.FileCount;
-                clone["totalBytes"] = index.TotalBytes;
+                // State polling holds the configuration lock. Collect all three counts in one pass.
+                int fileCount = 0, pendingCount = 0;
+                long folderBytes = 0;
+                foreach (var entry in index.Entries.Values)
+                {
+                    if (!EntryUtil.Deleted(entry)) { fileCount++; folderBytes += EntryUtil.SizeOf(entry); }
+                    if (EntryUtil.HashOf(entry) != EntryUtil.BaseHashOf(entry) && !TransferCache.Reserved(EntryUtil.PathOf(entry))) pendingCount++;
+                }
+                clone["fileCount"] = fileCount;
+                clone["totalBytes"] = folderBytes;
                 clone["conflictCount"] = index.ConflictCount;
                 clone["lastScanAt"] = index.LastScanAt;
                 clone["lastSyncAt"] = index.LastSyncAt;
                 clone["watcherActive"] = JsonUtil.GetBool(folder["enabled"], true) && !JsonUtil.GetBool(folder["paused"], false) && Directory.Exists(JsonUtil.GetString(folder["path"], ""));
                 clone["lastError"] = index.Root["lastError"];
-                var pendingCount = index.Entries.Values.Count(entry => !TransferCache.Reserved(EntryUtil.PathOf(entry))
-                    && !string.Equals(EntryUtil.HashOf(entry), EntryUtil.BaseHashOf(entry), StringComparison.Ordinal));
                 clone["pendingCount"] = pendingCount;
                 clone["awaitingScan"] = Engine.Scans.HasUnverified((string)folder["id"])
                     || (JsonUtil.GetBool(folder["enabled"], true) && !JsonUtil.GetBool(folder["paused"], false) && !(bool)clone["watcherActive"]);
                 if ((string)clone["state"] == "synced" && (pendingCount > 0 || (bool)clone["awaitingScan"])) clone["state"] = "waiting";
-                totalFiles += index.FileCount;
-                totalBytes += index.TotalBytes;
+                totalFiles += fileCount;
+                totalBytes += folderBytes;
                 totalConflicts += index.ConflictCount;
                 folders.Add(clone);
                 foreach (var conflict in index.Conflicts.OfType<JObject>())
@@ -1225,6 +1231,7 @@ namespace TwinSync.Native
                 "pairing", PairingState(),
                 "sync", sync,
                 "activity", Engine.Activity,
+                "weeklySync", Engine.Journal.WeeklySync(),
                 "conflicts", conflicts,
                 "versionsCount", Versions.Count,
                 "stats", JsonUtil.Obj("totalFiles", totalFiles, "totalBytes", totalBytes, "totalFolders", folders.Count, "onlinePeers", peers.OfType<JObject>().Count(peer => JsonUtil.GetBool(peer["online"], false)), "conflicts", totalConflicts),

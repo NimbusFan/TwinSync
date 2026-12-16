@@ -29,5 +29,14 @@ try {
     $resolved = [IO.Path]::GetFullPath($stage)
     $boundary = [IO.Path]::GetFullPath((Join-Path $appRoot '.test-tmp')).TrimEnd('\') + '\'
     if (-not $resolved.StartsWith($boundary,[StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid browser test cleanup path.' }
-    if ($passed -and (Test-Path -LiteralPath $resolved)) { Remove-Item -LiteralPath $resolved -Recurse -Force }
+    # Edge subprocesses may briefly hold cache files after the main process exits.
+    if ($passed) {
+        for ($attempt = 0; $attempt -lt 10 -and (Test-Path -LiteralPath $resolved); $attempt++) {
+            try { Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction Stop }
+            catch [System.IO.IOException] {
+                if ($attempt -eq 9) { throw }
+                Start-Sleep -Milliseconds 300
+            }
+        }
+    }
 }

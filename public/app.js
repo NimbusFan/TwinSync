@@ -418,7 +418,7 @@ function viewSignature() {
     appState.pairing?.code,
     appState.settings?.theme,
   ];
-  if (activeView === 'files') base.push(fileState.folderId, fileState.directory, fileState.view, fileState.status);
+  if (activeView === 'overview') base.push(appState.weeklySync?.[6]?.date, appState.device.name, appState.sync?.currentPeer, transferDirection(appState));
   if (activeView === 'history') base.push(historyState.filter);
   return base.join('~');
 }
@@ -477,9 +477,13 @@ function connectEvents() {
 function updateShell() {
   if (!appState) return;
   const meta = VIEW_META[activeView] || VIEW_META.overview;
+  const ambient = activeView !== 'overview' ? 'static'
+    : appState.settings?.syncPaused ? 'paused' : transferDirection(appState) || 'idle';
+  const root = document.documentElement;
+  if (root.dataset.ambient !== ambient) root.dataset.ambient = ambient;
   $('#page-kicker').textContent = meta.kicker;
   $('#page-title').textContent = meta.title;
-  document.title = `${meta.title} · TwinSync`;
+  document.title = activeView === 'overview' ? 'TwinSync' : `${meta.title} · TwinSync`;
   $$('.nav-item, .mobile-nav button').forEach((button) => {
     button.classList.toggle('is-active', button.dataset.view === activeView);
     if (button.dataset.view === activeView) button.setAttribute('aria-current', 'page');
@@ -567,11 +571,21 @@ function syncProgress(sync) {
   return sync.transferActive ? { done: Number(sync.fileBytesDone) || 0, total: Number(sync.fileBytesTotal) || 0 } : { done: Number(sync.done) || 0, total: Number(sync.total) || 0 };
 }
 
+function transferDirection(state) {
+  const sync = state.sync;
+  if (state.settings?.syncPaused || sync?.state !== 'syncing' || !sync.transferActive) return '';
+  return ['upload', 'download'].includes(sync.transferDirection) ? sync.transferDirection : '';
+}
+
+function hasProgress(sync) {
+  return Boolean(sync.transferActive || sync.currentFile || sync.done > 0);
+}
+
 function transferLabel(sync) {
   if (!sync.transferActive) return '';
   const done = Number(sync.fileBytesDone) || 0;
   const total = Number(sync.fileBytesTotal) || 0;
-  return `${sync.transferDirection === 'upload' ? '发送' : '接收'} ${fmtBytes(done)} / ${fmtBytes(total)}${total ? ` · ${Math.min(100, Math.floor(done / total * 100))}%` : ''}`;
+  return `${sync.transferDirection === 'upload' ? '发送' : sync.transferDirection === 'download' ? '接收' : '传输'} ${fmtBytes(done)} / ${fmtBytes(total)}${total ? ` · ${Math.min(100, Math.floor(done / total * 100))}%` : ''}`;
 }
 
 function updateLive() {
@@ -590,8 +604,10 @@ function updateLive() {
   $$('[data-live-message]').forEach((element) => {
     element.textContent = liveMessage;
   });
+  const bar = $('.hero-syncbar');
+  if (bar) bar.hidden = !hasProgress(sync);
   $$('[data-live-file]').forEach((element) => {
-    element.textContent = sync.currentFile || (sync.state === 'syncing' ? '正在检查文件…' : '');
+    element.textContent = sync.currentFile || (sync.transferActive ? '正在传输文件…' : '正在核对文件…');
   });
   $$('[data-live-speed]').forEach((element) => {
     element.textContent = sync.speed ? fmtSpeed(sync.speed) : '';
@@ -684,7 +700,7 @@ function renderView() {
     if (activeView === 'files' && appState?.folders?.length && !fileState.result && !fileState.loading) {
       loadFiles();
     }
-    if (activeView === 'history' && historyState.items === null && !historyState.loading) {
+    if (activeView === 'history' && historyState.items === null && !historyState.loading && !historyState.error) {
       loadHistory();
     }
   });
@@ -694,6 +710,64 @@ function renderView() {
 
 function rowMenu(label, actions) {
   return `<details class="row-menu"><summary class="icon-btn" aria-label="${esc(label)}" title="${esc(label)}">${icon('more')}</summary><div class="row-menu-popover">${actions}</div></details>`;
+}
+
+function weeklyCharts(days) {
+  if (days?.length !== 7) return '';
+  const total = key => days.reduce((sum, day) => sum + day[key], 0);
+  const peakBytes = Math.max(0, ...days.map(day => day.bytes));
+  const peakFiles = Math.max(1, ...days.flatMap(day => [day.uploaded, day.downloaded]));
+  const slots = days.flatMap(day => day.slots);
+  const peakSlot = Math.max(1, ...slots);
+  const records = slots.reduce((sum, count) => sum + count, 0);
+  const hour = slot => String(slot * 4).padStart(2, '0');
+  const date = day => day.date.slice(5).replace('-', '/');
+  const columns = (detail, plot) => days.map((day, i) => {
+    const label = esc(`${date(day)} · ${detail(day)}`);
+    return `<button type="button" class="chart-day" aria-label="${label}" data-tip="${label}">
+      <span class="chart-marks">${plot(day)}</span>
+      <span class="chart-date">${i === 6 ? '今天' : esc(date(day))}</span>
+    </button>`;
+  }).join('');
+  const y = day => 96 - 92 * day.bytes / (peakBytes || 1);
+  const points = days.map((day, i) => `${i * 2 + 1},${y(day)}`).join(' ');
+  const line = `<svg class="chart-trend" viewBox="0 0 14 100" preserveAspectRatio="none" aria-hidden="true">
+    <defs><linearGradient id="trend-fill" x2="0" y2="1">
+      <stop stop-color="currentColor" stop-opacity=".28"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/>
+    </linearGradient></defs>
+    <polygon points="1,100 ${points} 13,100" fill="url(#trend-fill)"/>
+    <polyline points="${points}" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+  </svg>`;
+  const bars = day => ['uploaded', 'downloaded'].map(key =>
+    `<i class="${key}" style="height:${day[key] ? Math.max(2, 100 * day[key] / peakFiles) : 0}%"></i>`).join('');
+  const heat = day => day.slots.map((count, i) => {
+    const tip = `${date(day)} · ${hour(i)}–${hour(i + 1)} 时 · ${fmtNumber(count)} 条`;
+    return `<i data-tip="${esc(tip)}" aria-label="${esc(tip)}" style="--intensity:${count ? 25 + 75 * count / peakSlot : 0}%"></i>`;
+  }).join('');
+  return `<section class="weekly" aria-labelledby="weekly-title">
+    <div class="weekly-head"><h2 id="weekly-title">近 7 天</h2>
+      <span>${records ? '按本机保留的同步记录统计' : '暂无同步记录'}</span>
+    </div>
+    <div class="panel charts">
+      <div class="chart">
+        <h3>传输量</h3><strong>${fmtBytes(total('bytes'))}</strong>
+        <div class="chart-key">单日最高 ${fmtBytes(peakBytes)}</div>
+        <div class="chart-plot trend">${line}${columns(day => fmtBytes(day.bytes), day => `<i style="top:${y(day)}%"></i>`)}</div>
+      </div>
+      <div class="chart">
+        <h3>收发文件</h3><strong>${fmtNumber(total('uploaded') + total('downloaded'))} 个</strong>
+        <div class="chart-key"><span class="uploaded">发送 ${fmtNumber(total('uploaded'))}</span><span class="downloaded">接收 ${fmtNumber(total('downloaded'))}</span></div>
+        <div class="chart-plot bars">${columns(day => `发送 ${fmtNumber(day.uploaded)} · 接收 ${fmtNumber(day.downloaded)}`, bars)}</div>
+      </div>
+      <div class="chart">
+        <h3>同步时段</h3><strong>${fmtNumber(records)} 条</strong>
+        <div class="chart-key">每格 4 小时<span class="heat-key">少<i></i>多</span></div>
+        <div class="chart-plot heat"><div class="hour-labels" aria-hidden="true">${Array.from({length: 6}, (_, i) => `<span>${hour(i)}</span>`).join('')}</div>
+          ${columns(day => `全天 ${fmtNumber(day.slots.reduce((a, b) => a + b, 0))} 条`, heat)}
+        </div>
+      </div>
+    </div>
+  </section>`;
 }
 
 function renderOverview() {
@@ -707,7 +781,7 @@ function renderOverview() {
   const lastSync = lastSyncTime();
   const shared = folders.filter(folder => folder.enabled && !folder.paused && folder.peerIds?.length);
   let title = '等待同步核对';
-  let description = lastSync ? `上次同步 ${fmtRelative(lastSync)}` : '设备已连接，随时可以同步。';
+  let description = '';
   if (!peers.length) {
     title = '连接你的另一台电脑';
     description = '在同一局域网中配对，开始同步文件。';
@@ -742,7 +816,7 @@ function renderOverview() {
     title = '有文件等待同步';
   } else if (sync.state === 'waiting' && sync.lastResult === 'pending') {
     title = '同步尚未完成';
-    description = sync.message || description;
+    description = sync.message || '';
   } else if (!lastSync) {
     title = '准备好同步了';
   } else if (sync.lastResult === 'success' && shared.length && shared.every(folder => folder.state === 'synced')) {
@@ -762,12 +836,17 @@ function renderOverview() {
     : folders.length && !paused
       ? '<button class="btn btn-ghost" type="button" data-action="pause-sync">暂停同步</button>'
       : '<button class="btn btn-ghost" type="button" data-view="files">查看文件</button>';
-  const progress = busy ? `<div class="hero-syncbar"><div class="hero-syncbar-top"><span data-live-file>${esc(sync.currentFile || '正在检查文件…')}</span><span data-live-speed>${sync.speed ? fmtSpeed(sync.speed) : ''}</span></div><div class="hero-transfer" data-live-transfer>${esc(transferLabel(sync))}</div><div class="hero-progress ${Number(sync.total) > 0 ? '' : 'is-indeterminate'}"><i data-live-progress></i></div></div>` : '';
-  const endpoint = peers.length ? `<div class="connection-route"><span>${esc(appState.device.name)}</span><span class="route-line" aria-label="连接至"></span><button type="button" data-view="devices">${esc(primaryPeer()?.name || '另一台电脑')}<span class="status-dot ${online.length ? 'is-online' : ''}"></span></button></div>` : '';
+  const direction = transferDirection(appState);
+  const peer = peerById(sync.currentPeer) || (peers.length === 1 ? peers[0] : null);
+  const subtitle = direction ? ''
+    : `<p>${description ? esc(description) : lastSync ? `上次同步 ${relativeSpan(lastSync)}` : '设备已连接，随时可以同步。'}</p>`;
+  const progress = busy ? `<div class="hero-syncbar" ${hasProgress(sync) ? '' : 'hidden'}><div class="hero-syncbar-top"><span data-live-file>${esc(sync.currentFile || (sync.transferActive ? '正在传输文件…' : '正在核对文件…'))}</span><span data-live-speed>${sync.speed ? fmtSpeed(sync.speed) : ''}</span></div><div class="hero-transfer" data-live-transfer>${esc(transferLabel(sync))}</div><div class="hero-progress ${Number(sync.total) > 0 ? '' : 'is-indeterminate'}"><i data-live-progress></i></div></div>` : '';
+  const endpoint = peers.length ? `<div class="connection-route"><span>${esc(appState.device.name)}</span><span class="route-line" data-direction="${direction}" aria-label="连接至"></span><button type="button" data-view="devices">${esc((busy ? peer : primaryPeer())?.name || '另一台电脑')}<span class="status-dot ${online.length ? 'is-online' : ''}"></span></button></div>` : '';
   return `
     <section class="hero" aria-labelledby="hero-title">
-      <div class="hero-copy"><div class="hero-heading"><h1 id="hero-title" class="hero-product" lang="en">TwinSync</h1><span class="hero-label">双机同步</span></div><h2 id="sync-title" class="hero-status">${esc(title)}</h2><p>${esc(description)}</p><div class="hero-actions">${action}${secondary}${['failed', 'partial'].includes(sync.lastResult) && sync.errors?.length ? '<button class="text-link" type="button" data-action="show-sync-errors">查看失败项目</button>' : ''}</div>${progress}</div>
+      <div class="hero-copy"><h1 id="hero-title" lang="en">TwinSync</h1><h2 id="sync-title" class="hero-status">${esc(title)}</h2>${subtitle}<div class="hero-actions">${action}${secondary}${['failed', 'partial'].includes(sync.lastResult) && sync.errors?.length ? '<button class="text-link" type="button" data-action="show-sync-errors">查看失败项目</button>' : ''}</div>${progress}</div>
     </section>
+    ${weeklyCharts(appState.weeklySync)}
     <section class="panel folders-panel" aria-labelledby="folders-title">
       <div class="panel-head"><div class="panel-title"><h2 id="folders-title">同步文件夹</h2><span class="section-meta">${fmtNumber(appState.stats?.totalFiles)} 个文件<span class="meta-separator">·</span>${fmtBytes(appState.stats?.totalBytes)}</span></div><button class="btn btn-outline" type="button" data-action="add-folder">添加文件夹</button></div>
       ${endpoint}
@@ -796,7 +875,7 @@ function activityFeed(items, limit = 8) {
       return `<div class="feed-item">
         ${activityIcon(item)}
         <div class="feed-copy"><strong>${esc(item.title)}</strong><span>${esc(detail || '—')}</span></div>
-        <div class="feed-time">${esc(fmtRelative(item.at))}</div>
+        <div class="feed-time">${relativeSpan(item.at)}</div>
       </div>`;
     })
     .join('');
@@ -1138,7 +1217,7 @@ function activityStatsHtml(item) {
     if (data.deleted) parts.push(`删除 ${fmtNumber(data.deleted)} 个文件`);
     if (data.failed) parts.push(`未完成 ${fmtNumber(data.failed)} 项`);
     parts.push(`核对 ${fmtNumber(data.checked || 0)} 项`);
-    if (!data.files && !data.deleted) parts.push('没有需要传输的变更');
+    if (item.level === 'success' && !data.failed && !data.files && !data.deleted) parts.push('没有需要传输的变更');
   } else if (item.type === 'file') {
     if (data.kind === 'directory') parts.push(`${fmtNumber(data.files || 0)} 个文件`);
     parts.push(fmtBytes(data.bytes || 0));
@@ -1150,15 +1229,16 @@ function activityStatsHtml(item) {
 function historyTimelineHtml() {
   if (historyState.loading && !historyState.items) return `<div class="empty-state"><div class="empty-glyph">${icon('history')}</div><h3>正在读取动态…</h3></div>`;
   if (historyState.error && !historyState.items) return `<div class="empty-state"><div class="empty-glyph">${icon('alert')}</div><h3>读取失败</h3><p>${esc(historyState.error)}</p><button class="btn" type="button" data-action="refresh-history">重试</button></div>`;
+  const notice = historyState.error ? `<div class="history-notice" role="status">完整动态读取失败，仅显示最近记录。<button type="button" class="text-link" data-action="refresh-history">重试</button></div>` : '';
   const items = (historyState.items || appState.activity || []).filter((item) => historyState.filter === 'all' || item.type === historyState.filter || historyState.filter === 'file' && item.type === 'folder');
-  if (!items.length) return `<div class="empty-state"><div class="empty-glyph">${icon('history')}</div><h3>还没有符合条件的动态</h3><p>当文件发生变化，或者设备连接、断开时，这里会出现记录。</p></div>`;
+  if (!items.length) return `${notice}<div class="empty-state"><div class="empty-glyph">${icon('history')}</div><h3>还没有符合条件的动态</h3><p>当文件发生变化，或者设备连接、断开时，这里会出现记录。</p></div>`;
   const groups = new Map();
   for (const item of items) {
     const label = dateGroupLabel(item.at);
     if (!groups.has(label)) groups.set(label, []);
     groups.get(label).push(item);
   }
-  return `<div class="timeline">${[...groups.entries()].map(([label, list]) => `<div class="timeline-group"><div class="timeline-date">${esc(label)}</div>${list.map((item) => {
+  return `${notice}<div class="timeline">${[...groups.entries()].map(([label, list]) => `<div class="timeline-group"><div class="timeline-date">${esc(label)}</div>${list.map((item) => {
     const meta = activityMeta(item.level === 'error' ? 'error' : item.type);
     const folder = item.folderId ? folderById(item.folderId) : null;
     const detail = [...new Set([item.detail, folder ? folder.name : ''].filter(Boolean))].join(' · ');
@@ -1181,10 +1261,12 @@ async function loadHistory() {
   } catch (error) {
     if (token !== historyLoadToken) return;
     historyState.error = error.message;
-    historyState.items = appState?.activity || [];
+    historyState.items = appState?.activity?.length ? appState.activity : null;
   } finally {
-    historyState.loading = false;
-    if (activeView === 'history') paintHistory();
+    if (token === historyLoadToken) {
+      historyState.loading = false;
+      if (activeView === 'history') paintHistory();
+    }
   }
 }
 

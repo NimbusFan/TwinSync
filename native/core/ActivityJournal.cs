@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -15,6 +17,13 @@ namespace TwinSync.Native
         private readonly string file;
         private readonly int capacity;
         private readonly JArray recent = new JArray();
+        private sealed class SyncDay
+        {
+            internal decimal Bytes, Uploaded, Downloaded;
+            internal readonly int[] Slots = new int[6];
+        }
+        private readonly Dictionary<DateTime, SyncDay> week = new Dictionary<DateTime, SyncDay>();
+        private DateTime today = DateTime.Today;
         internal string Error { get; private set; }
         internal ActivityJournal(ConfigStore config, int capacity = 524288)
         {
@@ -28,12 +37,64 @@ namespace TwinSync.Native
                     foreach (var line in File.ReadLines(path, Encoding.UTF8))
                     {
                         if (line.Length > 16384) continue;
-                        try { recent.Insert(0, Clean(JObject.Parse(line))); while (recent.Count > 300) recent.RemoveAt(300); } catch { }
+                        try
+                        {
+                            // Preserve ISO offsets and filenames that look like dates across restarts.
+                            using (var reader = new JsonTextReader(new StringReader(line)) { DateParseHandling = DateParseHandling.None })
+                                Remember(Clean(JObject.Load(reader)));
+                        }
+                        catch (Exception) { /* A malformed row must not hide later records. */ }
                     }
                 }
                 catch (Exception error) { Error = error.Message; }
             }
         }
+        private void RollWeek()
+        {
+            var current = DateTime.Today;
+            if (today == current) return;
+            today = current;
+            foreach (var day in week.Keys.Where(d => d < today.AddDays(-6) || d > today).ToArray()) week.Remove(day);
+        }
+
+        // Rebuild from all retained logs, independently of the 300-item timeline.
+        private void Remember(JObject item)
+        {
+            recent.Insert(0, item);
+            if (recent.Count > 300) recent.RemoveAt(300);
+            var data = item["data"] as JObject;
+            DateTimeOffset timestamp;
+            if ((string)item["type"] != "sync" || data == null ||
+                !DateTimeOffset.TryParse((string)item["at"], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out timestamp)) return;
+            RollWeek();
+            var local = timestamp.LocalDateTime;
+            if (local.Date < today.AddDays(-6) || local.Date > today) return;
+            SyncDay day;
+            if (!week.TryGetValue(local.Date, out day)) week[local.Date] = day = new SyncDay();
+            day.Bytes += Math.Max(0, JsonUtil.GetLong(data["bytes"], 0));
+            day.Uploaded += Math.Max(0, JsonUtil.GetLong(data["uploaded"], 0));
+            day.Downloaded += Math.Max(0, JsonUtil.GetLong(data["downloaded"], 0));
+            day.Slots[local.Hour / 4]++;
+        }
+
+        internal JArray WeeklySync()
+        {
+            lock (gate)
+            {
+                RollWeek();
+                var days = new JArray();
+                for (int offset = -6; offset <= 0; offset++)
+                {
+                    var date = today.AddDays(offset);
+                    SyncDay day;
+                    if (!week.TryGetValue(date, out day)) day = new SyncDay();
+                    days.Add(JsonUtil.Obj("date", date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                        "bytes", day.Bytes, "uploaded", day.Uploaded, "downloaded", day.Downloaded, "slots", day.Slots));
+                }
+                return days;
+            }
+        }
+
         internal string Redact(string text)
         {
             text = text ?? "";
@@ -66,7 +127,7 @@ namespace TwinSync.Native
             lock (gate)
             {
                 var item = Clean(JsonUtil.Obj("id", JsonUtil.RandomId(), "at", JsonUtil.NowIso(), "type", type, "title", title, "detail", detail, "level", level, "data", data));
-                recent.Insert(0, item); while (recent.Count > 300) recent.RemoveAt(300);
+                Remember(item);
                 try
                 {
                     var bytes = Encoding.UTF8.GetBytes(item.ToString(Formatting.None) + "\n");

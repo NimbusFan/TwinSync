@@ -1,133 +1,150 @@
-/* Ambient particles and refractive glass. No dependencies or network requests. */
+/* Ambient particles, refractive glass and transfer direction. */
 (() => {
   'use strict';
-  const root = document.documentElement;
-  const layer = document.querySelector('.ambient-effects');
-  const canvas = document.querySelector('#ambient-particles');
   const definitions = document.querySelector('#glass-filter-defs');
-  if (!layer || !canvas || !definitions) return;
+  if (!definitions) return;
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const finePointer = matchMedia('(hover: hover) and (pointer: fine)');
   const svgNS = 'http://www.w3.org/2000/svg';
   const refractionSupported = CSS.supports('backdrop-filter', 'url("#glass-lens") blur(4px)');
-  const context = canvas.getContext('2d', { alpha: true });
   const header = document.querySelector('.app-header');
   const lenses = new Map();
-  const pointer = { x: -1000, y: -1000, targetX: -1000, targetY: -1000 };
-  let width = 0, height = 0, particles = [], dark = root.dataset.theme === 'dark';
-  let animation = 0, previousFrame = 0, time = 0, frames = 0, visible = true;
-  let lensSequence = 0, refreshTimer = 0, resizeTimer = 0, highlighted = null;
+  const compact = navigator.hardwareConcurrency <= 4 || navigator.deviceMemory <= 4 || !!navigator.connection?.saveData;
+  let lensSequence = 0, refreshTimer = 0, highlighted = null;
   let highlightFrame = 0, highlightTarget = null, highlightX = 0, highlightY = 0;
   const lensMaps = new Map();
-  let spriteAtlas = null, spriteKey = '', spriteTile = 0, spriteColumns = 0, spriteRatio = 1;
-  let seed = 7391;
-  const random = () => {
-    seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
-    return (seed >>> 0) / 4294967296;
-  };
 
-  function buildSprites() {
-    const key = `${dark}:${particles.length}:${spriteRatio}`;
-    if (key === spriteKey) return;
-    spriteTile = Math.ceil(12 * spriteRatio);
-    spriteColumns = Math.max(1, Math.ceil(Math.sqrt(particles.length * 2)));
-    const rows = Math.max(1, Math.ceil(particles.length * 2 / spriteColumns));
-    const atlas = document.createElement('canvas');
-    atlas.width = spriteColumns * spriteTile; atlas.height = rows * spriteTile;
-    const paint = atlas.getContext('2d');
+  // The backdrop follows the transfer direction shown in the folders panel.
+  function startParticles(canvas) {
+    const ctx = canvas?.getContext('2d', { alpha: true });
+    if (!ctx) return;
+    const root = document.documentElement;
+    const pointer = { x: -500, y: -500 };
+    let width = 0, height = 0, stars = [], time = 0;
+    let last = 0, timer = 0, raf = 0, visible = false, away = false;
+    let mode = 'static', dark = false, stopAt = 0;
+    let light = compact, slow = 0;
+    const tau = Math.PI * 2;
+    const clamp = value => Math.max(0, Math.min(1, value));
+
+    // Pre-render one soft point. No shadow filter, streak or separate halo pass.
+    const dot = document.createElement('canvas');
+    dot.width = dot.height = 24;
+    const paint = dot.getContext('2d');
     if (!paint) return;
-    paint.fillStyle = dark ? '#d5e6ff' : '#355b91';
-    for (let i = 0; i < particles.length; i++) {
-      for (let part = 0; part < 2; part++) {
-        if (part && !particles[i].glow) continue;
-        const slot = i * 2 + part;
-        const x = slot % spriteColumns * spriteTile + spriteTile / 2;
-        const y = Math.floor(slot / spriteColumns) * spriteTile + spriteTile / 2;
-        paint.beginPath();
-        paint.arc(x, y, particles[i].radius * spriteRatio * (part ? 3.2 : 1), 0, Math.PI * 2);
-        paint.fill();
+    function tint() {
+      const color = dark ? '#c3ddff' : '#457ac1';
+      const gradient = paint.createRadialGradient(12, 12, 0, 12, 12, 12);
+      gradient.addColorStop(0, color);
+      gradient.addColorStop(.35, color + 'ed');
+      gradient.addColorStop(.57, color + '40');
+      gradient.addColorStop(1, color + '00');
+      paint.clearRect(0, 0, 24, 24);
+      paint.fillStyle = gradient;
+      paint.fillRect(0, 0, 24, 24);
+    }
+
+    function sizeField() {
+      width = canvas.clientWidth;
+      height = canvas.clientHeight;
+      if (!width || !height) return;
+      const scale = Math.min(devicePixelRatio || 1, light ? 1 : 1.25,
+        Math.sqrt((light ? 400000 : 850000) / (width * height)));
+      canvas.width = Math.floor(width * scale);
+      canvas.height = Math.floor(height * scale);
+      ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
+      const count = Math.min(light ? 70 : 168, Math.max(40, Math.round(width / 9)));
+      let seed = 7391;
+      function random() {
+        seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
+        return (seed >>> 0) / 4294967296;
       }
+      stars = Array.from({ length: count }, () => {
+        const depth = random() ** 2;
+        return { x: random(), y: random(), phase: random() * tau, depth, size: 2.3 + 2.5 * depth };
+      });
     }
-    spriteAtlas = atlas; spriteKey = key;
-  }
 
-  function paintSprite(slot, x, y) {
-    const sx = slot % spriteColumns * spriteTile;
-    const sy = Math.floor(slot / spriteColumns) * spriteTile;
-    const size = spriteTile / spriteRatio;
-    context.drawImage(spriteAtlas, sx, sy, spriteTile, spriteTile, x - size / 2, y - size / 2, size, size);
-  }
-
-  function draw(delta = 0) {
-    if (!context) return;
-    time += delta;
-    frames++;
-    pointer.x += (pointer.targetX - pointer.x) * .12;
-    pointer.y += (pointer.targetY - pointer.y) * .12;
-    context.clearRect(0, 0, width, height);
-    if (!spriteAtlas) return;
-    const pointerActive = finePointer.matches && pointer.x > -200 && pointer.y > -200 && !reducedMotion.matches;
-    for (let i = 0; i < particles.length; i++) {
-      const point = particles[i];
-      let x = (point.x * (width + 60) + time * point.speed) % (width + 60) - 30;
-      let y = point.y * height + Math.sin(time * .16 + point.phase + x * .002) * 18;
-      if (pointerActive) {
-        const dx = x - pointer.x, dy = y - pointer.y;
-        const squaredDistance = dx * dx + dy * dy;
-        if (squaredDistance < 22500 && squaredDistance > 0) {
-          const distance = Math.sqrt(squaredDistance);
-          const force = (1 - distance / 150) ** 2 * 24;
-          x += dx / distance * force; y += dy / distance * force;
-        }
+    function draw(dt, direction) {
+      time += dt;
+      ctx.clearRect(0, 0, width, height);
+      for (const star of stars) {
+        const phase = time * .17 + star.phase;
+        // Integrate from the current position. Reversing a transfer never mirrors or resets the field.
+        const velocity = direction ? direction * Math.min(108, width / 16) * (.55 + star.depth * .45)
+          : Math.cos(phase) * (1 + star.depth * 1.6);
+        star.x += velocity * dt / width;
+        star.x -= Math.floor(star.x);
+        const x = star.x * width;
+        let y = star.y * height + Math.sin(phase + star.x * tau) * (5 + star.depth * 8);
+        const dx = pointer.x - x, dy = pointer.y - y;
+        const pull = clamp(1 - (dx * dx + dy * dy) / 19600);
+        y += dy * pull * .1 * star.depth;
+        const edge = clamp(Math.min(x, width - x) / 26);
+        const quiet = .48 + .52 * clamp((Math.abs(x - width / 2) - 95) / 160);
+        const twinkle = .84 + .16 * Math.sin(phase * 2);
+        ctx.globalAlpha = clamp(edge * quiet * twinkle * (.4 + .4 * star.depth + .12 * pull) * (dark ? 1 : .66));
+        ctx.drawImage(dot, x - star.size / 2, y - star.size / 2, star.size, star.size);
       }
-      const quietTextArea = x > width * .26 && x < width * .74 && y > 155 && y < 410 ? .35 : 1;
-      const alpha = point.alpha * (dark ? 1 : .48) * quietTextArea * (.78 + Math.sin(time * .4 + point.phase) * .22);
-      if (point.glow) { context.globalAlpha = alpha * .1; paintSprite(i * 2 + 1, x, y); }
-      context.globalAlpha = alpha; paintSprite(i * 2, x, y);
+      ctx.globalAlpha = 1;
     }
-    context.globalAlpha = 1;
-  }
 
-  function tick(now) {
-    animation = 0;
-    if (root.dataset.panelState === 'closed' || document.hidden || !visible || reducedMotion.matches) return;
-    const interval = 1000 / 30;
-    if (!previousFrame || now - previousFrame >= interval - .5) {
-      const delta = previousFrame ? Math.min((now - previousFrame) / 1000, .08) : 0;
-      previousFrame = now; draw(delta);
+    function canDraw() {
+      return visible && !away && !document.hidden && mode !== 'static' &&
+        root.dataset.panelState !== 'closed' && width > 0 && height > 0;
     }
-    animation = requestAnimationFrame(tick);
-  }
 
-  function synchronizeMotion() {
-    cancelAnimationFrame(animation); animation = 0; previousFrame = 0;
-    const paused = root.dataset.panelState === 'closed' || document.hidden || !visible || reducedMotion.matches;
-    layer.classList.toggle('is-paused', paused);
-    layer.dataset.motion = reducedMotion.matches ? 'reduced' : paused ? 'paused' : 'running';
-    if (paused) {
-      if (!document.hidden && visible) draw();
-    } else if (context) animation = requestAnimationFrame(tick);
-  }
+    function frame(now) {
+      raf = 0;
+      if (!canDraw()) return;
+      const dt = last ? Math.min(.2, Math.max(0, now - last) / 1000) : 0;
+      last = now;
+      const direction = mode === 'upload' ? 1 : mode === 'download' ? -1 : 0;
+      const speed = mode === 'paused' ? clamp((stopAt - now) / 700) : 1;
+      const start = performance.now();
+      draw(dt * speed, direction);
+      if (reducedMotion.matches || !speed) return;
+      const cost = performance.now() - start;
+      slow = cost > 8 ? slow + 1 : Math.max(0, slow - 1);
+      if (!light && slow >= 6) {
+        light = true;
+        sizeField();
+      }
+      const fps = direction ? (light ? 16 : 24) : (light ? 7 : 10);
+      timer = setTimeout(() => { raf = requestAnimationFrame(frame); }, Math.max(0, 1000 / fps - cost));
+    }
 
-  function resize() {
-    if (!context) return;
-    const rect = layer.getBoundingClientRect();
-    width = Math.round(rect.width); height = Math.round(rect.height);
-    if (!width || !height) return;
-    const ratio = Math.min(devicePixelRatio || 1, width < 600 ? 1.25 : 1.5);
-    spriteRatio = ratio;
-    canvas.width = Math.round(width * ratio); canvas.height = Math.round(height * ratio);
-    context.setTransform(ratio, 0, 0, ratio, 0, 0);
-    const count = reducedMotion.matches ? 36 : Math.max(90, Math.min(width < 600 ? 160 : 520, Math.round(width * height / 2600)));
-    seed = 7391;
-    particles = Array.from({ length: count }, () => ({
-      x: random(), y: random(), radius: .45 + random() * .9,
-      alpha: .22 + random() * .42, phase: random() * Math.PI * 2,
-      speed: 1.5 + random() * 3.5, glow: random() > .88,
-    }));
-    buildSprites();
-    draw(); synchronizeMotion();
+    function refresh() {
+      clearTimeout(timer);
+      cancelAnimationFrame(raf);
+      last = 0;
+      if (canDraw()) frame(performance.now());
+    }
+    function appearance() {
+      const next = root.dataset.ambient || 'static';
+      const isDark = root.dataset.theme === 'dark';
+      if (mode === next && dark === isDark) return;
+      if (next === 'paused' && mode !== 'paused') stopAt = mode === 'static' ? 0 : performance.now() + 700;
+      if (mode === 'static' || dark !== isDark) { dark = isDark; tint(); }
+      mode = next;
+      refresh();
+    }
+    new MutationObserver(appearance).observe(root, { attributes: true, attributeFilter: ['data-ambient', 'data-theme'] });
+    new ResizeObserver(() => { sizeField(); refresh(); }).observe(canvas);
+    new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; refresh(); }).observe(canvas);
+    document.addEventListener('visibilitychange', refresh);
+    document.addEventListener('twinsync:panel-close', refresh);
+    reducedMotion.addEventListener('change', refresh);
+    addEventListener('pagehide', () => { away = true; refresh(); });
+    addEventListener('pageshow', () => { away = false; refresh(); });
+    document.addEventListener('pointermove', e => {
+      if (!canDraw() || light || reducedMotion.matches || !finePointer.matches) return;
+      pointer.x = e.pageX; pointer.y = e.pageY;
+    }, { passive: true });
+    root.addEventListener('pointerleave', () => { pointer.x = pointer.y = -500; });
+    appearance();
   }
+  startParticles(document.querySelector('#ambient-particles'));
 
   function svg(name, attributes = {}) {
     const element = document.createElementNS(svgNS, name);
@@ -199,11 +216,13 @@
 
   function refreshGlass() {
     for (const [element, record] of lenses) {
-      if (!element.isConnected) {
+      if (!element.isConnected || compact || reducedMotion.matches) {
+        element.classList.remove('has-glass-refraction');
+        element.style.removeProperty('--glass-refraction');
         sizeObserver.unobserve(element); record.filter.remove(); lenses.delete(element);
       }
     }
-    if (!refractionSupported) return;
+    if (!refractionSupported || compact || reducedMotion.matches) return;
     const targets = document.querySelectorAll('.hero-actions .btn-primary, .modal-foot .btn-primary, .row-menu[open] .row-menu-popover');
     for (const element of targets) {
       if (!lenses.has(element)) {
@@ -218,22 +237,23 @@
   }
 
   function queueGlass() { clearTimeout(refreshTimer); refreshTimer = setTimeout(refreshGlass, 40); }
-  const contentObserver = new MutationObserver(queueGlass);
+  const contentObserver = new MutationObserver(changes => {
+    // Progress and relative-time text updates cannot add or remove glass surfaces.
+    if (changes.some(change => change.type === 'attributes' ||
+        Array.from(change.addedNodes).some(node => node.nodeType === 1) ||
+        Array.from(change.removedNodes).some(node => node.nodeType === 1))) {
+      queueGlass();
+    }
+  });
   for (const scope of [document.querySelector('#view'), document.querySelector('#modal-root')]) {
     if (scope) contentObserver.observe(scope, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] });
   }
-  new MutationObserver(() => {
-    const nextDark = root.dataset.theme === 'dark';
-    if (nextDark !== dark) { dark = nextDark; buildSprites(); }
-    if (!animation) draw();
-  }).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
-
   function updateHighlight() {
     highlightFrame = 0;
     const target = highlightTarget;
     if (highlighted && highlighted !== target) highlighted.classList.remove('is-glass-hovered');
     highlighted = target;
-    if (target) {
+    if (target?.isConnected) {
       const box = target.getBoundingClientRect();
       target.style.setProperty('--glass-x', `${((highlightX - box.left) / box.width * 100).toFixed(1)}%`);
       target.style.setProperty('--glass-y', `${((highlightY - box.top) / box.height * 100).toFixed(1)}%`);
@@ -241,36 +261,28 @@
     }
   }
   document.addEventListener('pointermove', event => {
-    if (root.dataset.panelState === 'closed' || document.hidden || !finePointer.matches || reducedMotion.matches) return;
-    pointer.targetX = event.clientX; pointer.targetY = event.pageY;
+    if (compact || document.hidden || !finePointer.matches || reducedMotion.matches) return;
     highlightX = event.clientX; highlightY = event.clientY;
     highlightTarget = event.target.closest?.('.btn, .row-menu-popover, .panel, .table-shell, .identity-card, .pairing-card, .peer-card, .settings-card, .info-card');
-    if (!highlightFrame) highlightFrame = requestAnimationFrame(updateHighlight);
+    if (!highlightFrame && (highlightTarget || highlighted)) highlightFrame = requestAnimationFrame(updateHighlight);
   }, { passive: true });
   document.documentElement.addEventListener('pointerleave', () => {
     cancelAnimationFrame(highlightFrame); highlightFrame = 0; highlightTarget = null;
-    pointer.targetX = -1000; pointer.targetY = -1000;
     highlighted?.classList.remove('is-glass-hovered'); highlighted = null;
   });
   const scroll = () => header?.classList.toggle('is-scrolled', scrollY > 24);
   addEventListener('scroll', scroll, { passive: true });
-  addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(resize, 120); }, { passive: true });
-  document.addEventListener('visibilitychange', synchronizeMotion);
   document.addEventListener('twinsync:panel-close', () => {
-    cancelAnimationFrame(highlightFrame); highlightFrame = 0;
-    clearTimeout(resizeTimer); clearTimeout(refreshTimer);
-    highlighted?.classList.remove('is-glass-hovered'); highlighted = null;
-    synchronizeMotion();
+    cancelAnimationFrame(highlightFrame);
+    clearTimeout(refreshTimer);
+    contentObserver.disconnect();
+    sizeObserver.disconnect();
   });
   reducedMotion.addEventListener('change', () => {
-    highlighted?.classList.remove('is-glass-hovered'); highlighted = null;
-    pointer.x = pointer.targetX = -1000; pointer.y = pointer.targetY = -1000;
-    resize();
+    highlighted?.classList.remove('is-glass-hovered');
+    highlighted = null;
+    queueGlass();
   });
-  new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; synchronizeMotion(); }).observe(layer);
-  addEventListener('pagehide', () => { cancelAnimationFrame(animation); animation = 0; cancelAnimationFrame(highlightFrame); highlightFrame = 0; });
-  addEventListener('pageshow', synchronizeMotion);
-  // Read-only diagnostics for local QA; nothing is persisted or transmitted.
-  window.TwinSyncEffects = Object.freeze({ getState: () => ({ frames, particles: particles.length, running: Boolean(animation), reducedMotion: reducedMotion.matches, visible, dark, lenses: lenses.size, refractionSupported, width, height, targetFps: 30, renderer: 'sprite-atlas', cachedLensMaps: lensMaps.size }) });
-  scroll(); resize(); refreshGlass();
+  scroll();
+  refreshGlass();
 })();

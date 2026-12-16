@@ -15,10 +15,10 @@
   --glass-primary: #ffffffb8;
   --glass-primary-ink: #0a0a0a;
 }
-.ambient-effects { position: absolute; inset: 0 0 auto; height: min(1200px, max(100svh, 760px)); overflow: hidden; z-index: 0; pointer-events: none; mask-image: linear-gradient(#000 0%, #000d 65%, transparent 100%); }
-.ambient-effects canvas { display: block; width: 100%; height: 100%; }
-.ambient-effects::before { content: ""; position: absolute; width: 68%; height: 72%; top: 12%; right: -8%; border-radius: 50%; background: radial-gradient(ellipse, #6994ca12, transparent 68%); animation: ambient-drift 24s ease-in-out infinite alternate; }
-.ambient-effects.is-paused::before { animation-play-state: paused; }
+#ambient-particles { position: absolute; inset: 0 0 auto; width: 100%; height: 440px; pointer-events: none; mask-image: linear-gradient(transparent, #000 15%, #000 69%, transparent); }
+[data-ambient="static"] #ambient-particles, [data-panel-state="closed"] #ambient-particles { display: none; }
+[data-theme="dark"] body:has(.hero) { --ambient: radial-gradient(ellipse 52% 30% at 76% 13%, #7062ab38, transparent), radial-gradient(ellipse 60% 36% at 23% 14%, #3268943d, transparent), radial-gradient(ellipse 85% 55% at 59% 0%, #192b48, #0e1726 62%, transparent); }
+[data-theme="light"] body:has(.hero) { --ambient: radial-gradient(ellipse at 85% 10%, #dcdafa85, transparent 54%), radial-gradient(ellipse at 22% 6%, #cde4ff9c, transparent 48%); }
 .effects-definitions { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
 .app-frame { position: relative; z-index: 1; }
 .app-header { position: fixed; }
@@ -74,7 +74,5 @@
   .folders-panel { -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .ambient-effects::before { animation: none; }
   .hero-actions .btn-primary.has-glass-refraction, .modal-foot .btn-primary.has-glass-refraction { backdrop-filter: blur(9px) saturate(1.35); }
 }
-@keyframes ambient-drift { from { transform: translate3d(-3%, -2%, 0) scale(.96); } to { transform: translate3d(4%, 3%, 0) scale(1.04); } }

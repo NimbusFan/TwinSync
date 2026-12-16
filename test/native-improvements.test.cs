@@ -104,6 +104,23 @@ namespace TwinSync.Native
         }
         private static void JournalCases(CoreService a, string root)
         {
+            var chartConfig = new ConfigStore(Path.Combine(root, "chart-home"));
+            var log = Path.Combine(chartConfig.LogsDir, "activity.jsonl");
+            var today = DateTime.Today;
+            var times = new[] { today.AddDays(-7), today.AddDays(-6).AddHours(3), today.AddDays(-6).AddHours(4) };
+            var rows = times.Select(t => JsonUtil.Obj("at", t.ToUniversalTime().ToString("o"), "type", "sync",
+                "data", JsonUtil.Obj("uploaded", 2, "downloaded", 3, "bytes", 1024)).ToString(Newtonsoft.Json.Formatting.None));
+            File.WriteAllLines(log + ".1", rows);
+            File.WriteAllLines(log, Enumerable.Repeat("{\"type\":\"file\",\"data\":{\"bytes\":777}}", 301));
+            var chart = new ActivityJournal(chartConfig);
+            var week = chart.WeeklySync();
+            Check(week.Count == 7 && (long)week[0]["bytes"] == 2048 && (long)week[0]["uploaded"] == 4 &&
+                (long)week[0]["downloaded"] == 6 && (int)week[0]["slots"][0] == 1 && (int)week[0]["slots"][1] == 1 &&
+                week.Skip(1).All(d => (long)d["bytes"] == 0), "Weekly totals lost rotated records, included file events or used incorrect local time.");
+            var added = chart.Append("sync", "transfer", "", "success", JsonUtil.Obj("bytes", 37, "uploaded", 1));
+            var reloaded = new ActivityJournal(chartConfig);
+            Check((string)reloaded.Read(1)[0]["at"] == (string)added["at"] && JToken.DeepEquals(chart.WeeklySync(), reloaded.WeeklySync())
+                && (long)reloaded.WeeklySync()[6]["bytes"] == 37, "Restart changed journal timestamps or sync totals.");
             var config = new ConfigStore(Path.Combine(root, "log-home")); config.Device["name"] = "private-device";
             config.Peers.Add(JsonUtil.Obj("name", "private-peer", "token", "very-private-token"));
             var journal = new ActivityJournal(config, 16384);

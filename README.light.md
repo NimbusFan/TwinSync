@@ -24,7 +24,7 @@
   <a href="README.md"><img src="docs/images/theme-dark.svg" width="138" height="34" alt="查看深色版本"></a>
 </p>
 
-<img src="docs/images/overview-light.png" width="100%" alt="TwinSync 浅色概览：同步状态、共享文件夹与设备连接">
+<img src="docs/images/overview-light.png" width="100%" alt="TwinSync 浅色概览：近 7 天同步趋势、共享文件夹与设备连接">
 
 <p><sub>概览 · 浅色主题</sub></p>
 
@@ -48,6 +48,7 @@
 
 | | |
 | :--- | :--- |
+| **同步统计**<br>查看近 7 天的传输量折线图、文件收发柱状图和同步时段热力图。 | **动态记录**<br>按文件、设备、同步和冲突筛选记录，查看每次同步的耗时和结果。 |
 | **文件同步**<br>双向、仅发送、仅接收，支持自动同步、暂停和断点续传。 | **设备配对**<br>局域网发现，核对设备指纹后使用一次性配对码连接，TLS 1.2 加密。 |
 | **文件管理**<br>目录浏览、空间分布、搜索、下载与资源管理器定位。 | **版本与冲突**<br>保留历史版本、查看文本差异、恢复文件与处理冲突副本。 |
 | **同步范围**<br>按文件夹选择共享设备，也可只同步指定文件夹或设备。 | **后台运行**<br>Windows 托盘与登录启动，关闭网页后继续同步。 |
@@ -111,6 +112,9 @@ docs/            使用、安全、性能、发布说明与截图
 # 安全与同步流程
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-security.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-workflows.ps1
+
+# 管理界面与真实后端联调（需要 Edge 和支持全局 WebSocket 的 Node.js）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-web.ps1
 
 # 验证实际安装包
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-setup.ps1 -InstallerPackage dist/TwinSyncSetup.exe
